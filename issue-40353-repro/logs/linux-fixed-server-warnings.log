@@ -1,0 +1,4 @@
+[08:33:34.828] INFO (#27): Running database migrations
+(node:16) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+[08:33:35.513] INFO (#585): Listening on http://0.0.0.0:37731
+[08:33:35.531] INFO (#582): agent activity publishing standby; waiting for T3 Connect link reconciliation

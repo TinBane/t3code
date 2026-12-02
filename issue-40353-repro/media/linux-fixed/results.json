@@ -1,0 +1,44 @@
+[
+  {
+    "run": "bug-full",
+    "mode": "Full access",
+    "kind": "interacted",
+    "approval_card_shown": false,
+    "answer": "ACCEPT",
+    "screenshots": [
+      "bug-full-result.png"
+    ]
+  },
+  {
+    "run": "bug-supervised",
+    "mode": "Supervised",
+    "kind": "interacted",
+    "approval_card_shown": true,
+    "answer": "ACCEPT",
+    "screenshots": [
+      "bug-supervised-approval-card.png",
+      "bug-supervised-result.png"
+    ]
+  },
+  {
+    "run": "control-supervised",
+    "mode": "Supervised",
+    "kind": "started",
+    "approval_card_shown": true,
+    "answer": "ACCEPT",
+    "screenshots": [
+      "control-supervised-approval-card.png",
+      "control-supervised-result.png"
+    ]
+  },
+  {
+    "run": "control-full",
+    "mode": "Full access",
+    "kind": "started",
+    "approval_card_shown": false,
+    "answer": "ACCEPT",
+    "screenshots": [
+      "control-full-result.png"
+    ]
+  }
+]

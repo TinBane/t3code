@@ -1,0 +1,6 @@
+out/
+linux-run/
+media-raw/
+fake_codex_frames.jsonl
+__pycache__/
+fixed-build/

@@ -1,0 +1,6 @@
+[19:22:12.882] INFO (#27): Running database migrations
+[19:22:14.910] INFO (#632): Listening on http://127.0.0.1:37771
+[19:23:42.194] WARN (#4960): Cancelled an MCP elicitation without an active Codex turn context.
+  { serverName: 'demo_mcp' }
+[19:23:58.843] WARN (#7002): Cancelled an MCP elicitation without an active Codex turn context.
+  { serverName: 'demo_mcp' }

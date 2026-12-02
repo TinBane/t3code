@@ -1,0 +1,8 @@
+[08:04:50.395] INFO (#27): Running database migrations
+[08:04:50.701] INFO (#27): Migrations ran successfully
+[08:04:50.958] INFO (#598): Listening on http://0.0.0.0:37731
+[08:04:50.973] INFO (#595): agent activity publishing standby; waiting for T3 Connect link reconciliation
+[08:05:01.915] WARN (#4856): Cancelled an MCP elicitation without an active Codex turn context.
+  { serverName: 'demo_mcp' }
+[08:05:14.788] WARN (#7441): Cancelled an MCP elicitation without an active Codex turn context.
+  { serverName: 'demo_mcp' }
