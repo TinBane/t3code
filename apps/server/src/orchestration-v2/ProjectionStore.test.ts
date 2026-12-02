@@ -4427,6 +4427,87 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("places a provider turn numbered from 1 again after its thread's stored turns", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:provider-turn-renumbered");
+      const providerThreadId = ProviderThreadId.make("provider-thread:provider-turn-renumbered");
+      const nodeId = NodeId.make("node:provider-turn-renumbered");
+      yield* projectionStore.apply({
+        id: EventId.make("event:provider-turn-renumbered:thread"),
+        type: "thread.created",
+        threadId,
+        occurredAt: now,
+        payload: {
+          createdBy: "user",
+          creationSource: "web",
+          id: threadId,
+          projectId: ProjectId.make("project:provider-turn-renumbered"),
+          title: "Provider turn renumbered",
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+      });
+      const turn = (name: string, ordinal: number, status: "running" | "completed") => ({
+        id: ProviderTurnId.make(`provider-turn:provider-turn-renumbered:${name}`),
+        providerThreadId,
+        nodeId,
+        runAttemptId: null,
+        nativeTurnRef: null,
+        ordinal,
+        status,
+        startedAt: now,
+        completedAt: status === "completed" ? now : null,
+      });
+      const apply = (name: string, payload: ReturnType<typeof turn>) =>
+        projectionStore.apply({
+          id: EventId.make(`event:provider-turn-renumbered:${name}`),
+          type: "provider-turn.updated",
+          threadId,
+          nodeId,
+          driver,
+          occurredAt: now,
+          payload,
+        });
+      yield* apply("first", turn("first", 1, "completed"));
+      yield* apply("second", turn("second", 2, "completed"));
+      // A native child resumed after a restart: the adapter numbers its turns from 1 again.
+      yield* apply("resumed-running", turn("resumed", 1, "running"));
+      yield* apply("resumed-completed", turn("resumed", 1, "completed"));
+
+      const projection = yield* projectionStore.getThreadProjection(threadId);
+      assert.deepEqual(
+        projection.providerTurns
+          .map((providerTurn) => [
+            String(providerTurn.id),
+            providerTurn.ordinal,
+            providerTurn.status,
+          ])
+          .toSorted((left, right) => Number(left[1]) - Number(right[1])),
+        [
+          ["provider-turn:provider-turn-renumbered:first", 1, "completed"],
+          ["provider-turn:provider-turn-renumbered:second", 2, "completed"],
+          ["provider-turn:provider-turn-renumbered:resumed", 3, "completed"],
+        ],
+      );
+    }),
+  );
+
   it.effect("reads a fixed SQL turn-item window for long histories and repeated clients", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;

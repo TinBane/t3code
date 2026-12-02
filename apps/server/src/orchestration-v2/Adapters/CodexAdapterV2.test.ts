@@ -2339,6 +2339,246 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  // After a server restart Codex reports going back to an agent spawned earlier as
+  // "interacted", and T3 Code has never registered that agent.
+  it.effect.each(["full-access", "approval-required"] as const)(
+    "handles an MCP approval from a native subagent resumed after a restart in %s",
+    (runtimeMode) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "mcp-resumed-subagent-root-thread";
+        const nativeTurnId = "mcp-resumed-subagent-root-turn";
+        const childThreadId = "mcp-resumed-subagent-child-thread";
+        const childTurnId = "mcp-resumed-subagent-child-turn";
+        const prompt = "Ask the existing agent to send the email.";
+        const message = "Allow ChatGPT to send an email?";
+        const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: `mcp-approval-resumed-subagent-${runtimeMode}`,
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId,
+                prompt,
+                ...(runtimeMode === "full-access"
+                  ? {}
+                  : {
+                      turnPolicy: {
+                        approvalPolicy: "untrusted",
+                        sandboxPolicy: { type: "readOnly" },
+                      },
+                    }),
+              }),
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "item/started",
+                  params: {
+                    item: {
+                      type: "subAgentActivity",
+                      id: "call-interact-existing-agent",
+                      kind: "interacted",
+                      agentThreadId: childThreadId,
+                      agentPath: "/root/mailer",
+                    },
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    startedAtMs: 1782622440000,
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/started",
+                  params: {
+                    threadId: childThreadId,
+                    turn: {
+                      ...makeCodexReplayTurn({ id: childTurnId, status: "inProgress" }),
+                      rootTurnId: nativeTurnId,
+                    },
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 0,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: childThreadId,
+                    turnId: childTurnId,
+                    serverName: "gmail",
+                    mode: "form",
+                    message,
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 0, result: { action: "accept", content: {} } },
+              },
+              ...[
+                [childThreadId, childTurnId],
+                [nativeThreadId, nativeTurnId],
+              ].map(([threadId, turnId]) => ({
+                type: "emit_inbound" as const,
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId,
+                    turn: makeCodexReplayTurn({ id: turnId!, status: "completed" }),
+                  },
+                },
+              })),
+            ],
+          }),
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+              ? Queue.offer(pending, event.runtimeRequest)
+              : Effect.void,
+        );
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`mcp-approval-resumed-subagent-${runtimeMode}-attempt`),
+          text: prompt,
+        });
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          runtimePolicy: { ...turnInput.runtimePolicy, runtimeMode },
+        });
+        if (runtimeMode === "full-access") {
+          const request = yield* Effect.raceFirst(
+            harness.firstTerminal.pipe(Effect.as(undefined)),
+            Queue.take(pending),
+          );
+          assert.isUndefined(request, "Full access must not wait for an MCP approval");
+          assert.deepEqual(
+            harness.terminalEvents().map((event) => event.status),
+            ["completed"],
+          );
+          return;
+        }
+        const request = yield* Effect.raceFirst(
+          Queue.take(pending),
+          harness.firstTerminal.pipe(Effect.andThen(Effect.die("MCP approval was not presented"))),
+        );
+        assert.equal(request.kind, "mcp-elicitation");
+        const prompts = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "approval_request" &&
+          event.turnItem.requestId === request.id
+            ? [event.turnItem.prompt]
+            : [],
+        );
+        assert.equal(prompts.at(-1), message);
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: request.id,
+          decision: "accept",
+        });
+        yield* harness.firstTerminal;
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["completed"],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect.each(["only looks at", "looks at after its turn ended"] as const)(
+    "adds no subagent for an agent a turn %s after a restart",
+    (scenario) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "interacted-only-root-thread";
+        const nativeTurnId = "interacted-only-root-turn";
+        const childThreadId = "interacted-only-child-thread";
+        const childTurnId = "interacted-only-child-turn";
+        const prompt = "Check on the existing agent.";
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: `interacted-only-subagent-${scenario.length}`,
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+              ...(scenario === "only looks at"
+                ? []
+                : (["inProgress", "completed"] as const).map((status) => ({
+                    type: "emit_inbound" as const,
+                    frame: {
+                      method: status === "inProgress" ? "turn/started" : "turn/completed",
+                      params: {
+                        threadId: childThreadId,
+                        turn: makeCodexReplayTurn({ id: childTurnId, status }),
+                      },
+                    },
+                  }))),
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "item/started",
+                  params: {
+                    item: {
+                      type: "subAgentActivity",
+                      id: "call-look-at-existing-agent",
+                      kind: "interacted",
+                      agentThreadId: childThreadId,
+                      agentPath: "/root/mailer",
+                    },
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    startedAtMs: 1782622440000,
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`interacted-only-subagent-${scenario.length}-attempt`),
+            text: prompt,
+          }),
+        );
+        yield* harness.firstTerminal;
+        assert.deepEqual(harness.subagentUpdates(), []);
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect.each([
     { name: "dangerous command", networkApprovalContext: undefined, asks: false },
     {

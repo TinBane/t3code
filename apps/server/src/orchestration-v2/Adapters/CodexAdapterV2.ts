@@ -2512,6 +2512,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const turnWaiters = yield* Ref.make(new Map<string, Deferred.Deferred<void, never>>());
         const subagentThreads = yield* Ref.make(new Map<string, CodexSubagentThreadContext>());
         const subagentSelections = new Map<string, Omit<ModelSelection, "instanceId">>();
+        // Agents spawned before a restart that a turn went back to, adopted once they start a turn.
+        const interactedSubagents = new Map<
+          string,
+          { readonly context: ActiveCodexTurnContext; readonly item: CodexSubAgentActivityItem }
+        >();
         // A reroute names one turn; until new settings arrive, the thread's model is unknown.
         const reroutedTurnModels = new Map<string, string>();
         const reroutedThreads = new Set<string>();
@@ -3620,6 +3625,27 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             });
           });
 
+        // Fork requests off the notification reader so it can read their responses.
+        const interruptLateSubagentTurn = (nativeThreadId: string, nativeTurnId: string) =>
+          client.request("turn/interrupt", { threadId: nativeThreadId, turnId: nativeTurnId }).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("orchestration-v2.codex-late-subagent-interrupt-failed", {
+                nativeThreadId,
+                nativeTurnId,
+                cause,
+              }),
+            ),
+            Effect.timeoutOrElse({
+              duration: "10 seconds",
+              orElse: () =>
+                Effect.logWarning("orchestration-v2.codex-late-subagent-interrupt-timeout", {
+                  nativeThreadId,
+                  nativeTurnId,
+                }),
+            }),
+            Effect.forkIn(scope),
+          );
+
         const emitSubagentProviderTurnStarted =
           /* Provider events include streaming deltas; avoid a span for each update. */
           Effect.fnUntraced(function* (
@@ -3637,34 +3663,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             let ancestor: ActiveCodexTurnContext | undefined = subagent.parentContext;
             while (ancestor !== undefined) {
               if (terminalizedNativeTurns.has(ancestor.nativeTurnId)) {
-                const nativeThreadId = yield* getNativeThreadId(subagent.providerThread);
-                // Fork requests off the notification reader so it can read their responses.
-                yield* client
-                  .request("turn/interrupt", {
-                    threadId: nativeThreadId,
-                    turnId: turn.nativeTurnId,
-                  })
-                  .pipe(
-                    Effect.catch((cause) =>
-                      Effect.logWarning("orchestration-v2.codex-late-subagent-interrupt-failed", {
-                        nativeThreadId,
-                        nativeTurnId: turn.nativeTurnId,
-                        cause,
-                      }),
-                    ),
-                    Effect.timeoutOrElse({
-                      duration: "10 seconds",
-                      orElse: () =>
-                        Effect.logWarning(
-                          "orchestration-v2.codex-late-subagent-interrupt-timeout",
-                          {
-                            nativeThreadId,
-                            nativeTurnId: turn.nativeTurnId,
-                          },
-                        ),
-                    }),
-                    Effect.forkIn(scope),
-                  );
+                yield* interruptLateSubagentTurn(
+                  yield* getNativeThreadId(subagent.providerThread),
+                  turn.nativeTurnId,
+                );
                 return;
               }
               ancestor = ancestor.subagent?.parentContext;
@@ -3792,6 +3794,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ]);
               return updated;
             });
+            yield* adoptInteractedSubagent(input.nativeThreadId);
           });
 
         const updateSubagentSelection = Effect.fnUntraced(function* (
@@ -4159,42 +4162,89 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
           });
 
+        const registerActivitySubagent = Effect.fnUntraced(function* (
+          context: ActiveCodexTurnContext,
+          item: CodexSubAgentActivityItem,
+        ) {
+          const registeredSubagents = yield* Ref.get(subagentThreads);
+          const ordinal =
+            Array.from(registeredSubagents.values()).filter(
+              (subagent) => subagent.parentContext.rootNodeId === context.rootNodeId,
+            ).length + 1;
+          yield* registerSubagentThread({
+            context,
+            nativeThreadId: item.agentThreadId,
+            nativeItemId: `${item.id}:${item.agentThreadId}`,
+            nativeToolCallId: item.id,
+            prompt: "",
+            title: item.agentPath,
+            model: null,
+            ordinal,
+            emitInitialPrompt: false,
+          });
+        });
+
+        const adoptInteractedSubagent = Effect.fnUntraced(function* (nativeThreadId: string) {
+          const interacted = interactedSubagents.get(nativeThreadId);
+          if (interacted === undefined) return;
+          interactedSubagents.delete(nativeThreadId);
+          if ((yield* Ref.get(subagentThreads)).has(nativeThreadId)) return;
+          // A stopped turn's children are stopped too, not adopted into a row nothing would settle.
+          if (
+            (yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(
+              interacted.context.nativeTurnId,
+            ) ||
+            (yield* Ref.get(interruptingNativeTurns)).has(interacted.context.nativeTurnId)
+          ) {
+            const parked = yield* Ref.modify(pendingSubagentTurns, (current) => {
+              const updated = new Map(current);
+              updated.delete(nativeThreadId);
+              return [current.get(nativeThreadId) ?? [], updated] as const;
+            });
+            for (const turn of parked) {
+              yield* interruptLateSubagentTurn(nativeThreadId, turn.nativeTurnId);
+            }
+            return;
+          }
+          // A finished turn no longer owns the agent; the turn that goes back to it adopts it.
+          if (!(yield* Ref.get(activeTurns)).has(interacted.context.nativeTurnId)) return;
+          yield* registerActivitySubagent(interacted.context, interacted.item);
+        });
+
         const registerSubagentActivity =
           /* Provider events include streaming deltas; avoid a span for each update. */
           Effect.fnUntraced(function* (input: {
             readonly context?: ActiveCodexTurnContext;
             readonly item: CodexSubAgentActivityItem;
           }) {
+            const known = (yield* Ref.get(subagentThreads)).get(input.item.agentThreadId);
             if (input.item.kind === "started") {
-              const context = input.context;
-              if (context === undefined) return;
-              const registeredSubagents = yield* Ref.get(subagentThreads);
-              const ordinal =
-                Array.from(registeredSubagents.values()).filter(
-                  (subagent) => subagent.parentContext.rootNodeId === context.rootNodeId,
-                ).length + 1;
-              yield* registerSubagentThread({
-                context,
-                nativeThreadId: input.item.agentThreadId,
-                nativeItemId: `${input.item.id}:${input.item.agentThreadId}`,
-                nativeToolCallId: input.item.id,
-                prompt: "",
-                title: input.item.agentPath,
-                model: null,
-                ordinal,
-                emitInitialPrompt: false,
+              if (input.context === undefined) return;
+              yield* registerActivitySubagent(input.context, input.item);
+              return;
+            }
+            // An agent spawned before the server restarted is unknown here, and Codex reports
+            // going back to it as "interacted". Adopt it once it starts a turn, or its turns never
+            // become active and its MCP requests are cancelled for want of a context.
+            if (input.item.kind === "interacted" && known === undefined) {
+              if (input.context === undefined) return;
+              interactedSubagents.set(input.item.agentThreadId, {
+                context: input.context,
+                item: input.item,
               });
+              if ((yield* Ref.get(pendingSubagentTurns)).has(input.item.agentThreadId)) {
+                yield* adoptInteractedSubagent(input.item.agentThreadId);
+              }
               return;
             }
 
-            const subagent = (yield* Ref.get(subagentThreads)).get(input.item.agentThreadId);
-            if (subagent === undefined) {
+            if (known === undefined) {
               return;
             }
 
             if (input.item.kind === "interrupted" || input.item.kind === "completed") {
               yield* emitSubagentTaskUpdate({
-                subagent,
+                subagent: known,
                 status: input.item.kind,
               });
             }
@@ -8092,6 +8142,33 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerNotification("turn/completed", (payload) =>
           Effect.gen(function* () {
+            // A turn that finished normally no longer owns the agents it went back to; a stopped
+            // one keeps them, so their late turns can still be stopped.
+            if (
+              payload.turn.status === "completed" &&
+              !(yield* Ref.get(interruptingNativeTurns)).has(payload.turn.id) &&
+              !(yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(payload.turn.id)
+            ) {
+              for (const [agentThreadId, interacted] of interactedSubagents) {
+                if (interacted.context.nativeTurnId === payload.turn.id) {
+                  interactedSubagents.delete(agentThreadId);
+                }
+              }
+            }
+            // A turn parked for an agent not yet known has ended; adopting it later would revive it.
+            yield* Ref.update(pendingSubagentTurns, (current) => {
+              const parked = current.get(payload.threadId);
+              if (
+                parked === undefined ||
+                !parked.some((turn) => turn.nativeTurnId === payload.turn.id)
+              )
+                return current;
+              const updated = new Map(current);
+              const remaining = parked.filter((turn) => turn.nativeTurnId !== payload.turn.id);
+              if (remaining.length === 0) updated.delete(payload.threadId);
+              else updated.set(payload.threadId, remaining);
+              return updated;
+            });
             const compacted = yield* Ref.modify(threadsAwaitingContextRestore, (current) => {
               if (!current.has(payload.threadId)) return [false, current] as const;
               const next = new Set(current);

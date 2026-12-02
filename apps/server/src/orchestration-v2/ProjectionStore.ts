@@ -3092,13 +3092,36 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   `
                   : [];
               const existing = existingRows[0];
-              const providerTurn =
+              const merged =
                 existing === undefined
                   ? event.payload
                   : upsertProviderTurn(
                       [yield* decodeProviderTurnPayload(existing.payload_json)],
                       event.payload,
                     )[0]!;
+              // An adapter that lost its count, as for a native child resumed after a restart,
+              // numbers that thread's turns from 1 again. Keep a stored turn's place, and put a
+              // new one after the thread's last, rather than break the thread's unique ordinals.
+              const [placed] = yield* sql<{ readonly ordinal: number }>`
+                SELECT CASE
+                  WHEN NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_provider_turns
+                    WHERE provider_thread_id = ${merged.providerThreadId}
+                      AND ordinal = ${merged.ordinal}
+                      AND provider_turn_id <> ${event.payload.id}
+                  ) THEN ${merged.ordinal}
+                  ELSE COALESCE(
+                    (SELECT ordinal FROM orchestration_v2_projection_provider_turns
+                      WHERE provider_turn_id = ${event.payload.id}),
+                    (SELECT MAX(ordinal) + 1 FROM orchestration_v2_projection_provider_turns
+                      WHERE provider_thread_id = ${merged.providerThreadId})
+                  )
+                END AS ordinal
+              `;
+              const providerTurn =
+                placed === undefined || placed.ordinal === merged.ordinal
+                  ? merged
+                  : { ...merged, ordinal: placed.ordinal };
               const payloadJson = yield* encodeProviderTurnPayload(providerTurn);
               const payload = parseEncodedPayload(payloadJson);
               yield* sql`
