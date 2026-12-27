@@ -8,6 +8,7 @@ import {
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
+  T3_PI_EXPLORE_TOOL_ENABLED_ENV,
 } from "./mcpExtensionSource.ts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -34,6 +35,24 @@ const mcpSession = {
 };
 
 describe("pi T3 MCP injection", () => {
+  it.each([undefined, false, true])(
+    "passes the session explore opt-in, overriding inherited state (%s)",
+    (exploreToolEnabled) => {
+      const input = {
+        launchArgs: [],
+        environment: { [T3_PI_EXPLORE_TOOL_ENABLED_ENV]: "true" },
+        mcpSession: { ...mcpSession, exploreToolEnabled },
+        extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+      };
+      assert.equal(
+        buildPiRpcLaunch(input).env[T3_PI_EXPLORE_TOOL_ENABLED_ENV],
+        String(exploreToolEnabled === true),
+      );
+      assert.isUndefined(
+        buildPiRpcLaunch({ ...input, mcpSession: undefined }).env[T3_PI_EXPLORE_TOOL_ENABLED_ENV],
+      );
+    },
+  );
   it("always adds the permission bridge and configures MCP when available", () => {
     const resolvedArgs = resolvePiLaunchArgs(
       "--extension=/home/user/.pi/agent/extensions/demo.ts --session-dir=/tmp/pi-sessions --provider=anthropic --model=claude-sonnet --tools='' --name=-review --extension-flag=kept",

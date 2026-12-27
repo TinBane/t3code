@@ -128,6 +128,9 @@ import {
   DeviceScreenshotToolkit,
   DeviceStandardToolkit,
 } from "./toolkits/device/tools.ts";
+import * as ExploreHandlers from "./toolkits/explore/handlers.ts";
+import * as ExploreService from "./ExploreService.ts";
+import { ExploreToolkit, rawTextResult } from "./toolkits/explore/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
@@ -332,6 +335,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
   // A managed policy turns links off here: they wait until it no longer does.
@@ -344,11 +348,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback: settings.agentFeedback.mode,
       workflows: settings.workflowsEnabled,
       threadGroups: settings.threadGroupsEnabled,
+      exploreToolDefault: settings.exploreToolEnabled === true,
     })),
     Effect.orElseSucceed(() => ({
       agentFeedback: "off" as const,
       workflows: false,
       threadGroups: false,
+      exploreToolDefault: false,
     })),
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
@@ -473,7 +479,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
+    const { agentFeedback, workflows, threadGroups, exploreToolDefault } = yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
     }
@@ -481,6 +487,16 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const forge =
       limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    const thread =
+      limited.thread === undefined || Option.isNone(threads)
+        ? null
+        : yield* threads.value
+            .getThreadShell(limited.thread.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+    const exploreToolEnabled =
+      thread !== null &&
+      (thread.exploreTool == null ? exploreToolDefault : thread.exploreTool === "on");
+    // Providers may cache tools at session start; changes apply next session, and calls recheck the setting.
     return {
       ...limited,
       questionCursor:
@@ -491,6 +507,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback,
       workflows,
       threadGroups,
+      exploreToolEnabled,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
@@ -1740,6 +1757,17 @@ export const layerDeviceToolkit = Layer.mergeAll(
   layerDeviceScreenshotRegistration,
 );
 
+export const layerExploreToolkit = toolkitRegistration(ExploreToolkit, ExploreHandlers.layer).pipe(
+  Layer.provide(ExploreService.layer),
+  // EnabledWhen also rejects calls as unknown tools; list-only visibility preserves the useful refusal.
+  Layer.provide(
+    McpServer.visibility(({ method }) =>
+      Effect.succeed(method !== "tools/list" || McpInvocationContext.hiddenWhileExploreOff()),
+    ).layer,
+  ),
+  Layer.provide(McpServer.middleware((effect) => Effect.map(effect, rawTextResult)).layer),
+);
+
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
  * around `callTool` as the auth middleware does for each /mcp request.
@@ -1788,6 +1816,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerExploreToolkit,
 );
 
 const enabledWhenFallbackClient = {

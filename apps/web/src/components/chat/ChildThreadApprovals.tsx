@@ -59,7 +59,7 @@ function ChildApproval({
         <ApprovalText text={approval.detail || approval.requestKind} />
       )}
       {approval.appName ? <p className="mt-2 text-muted-foreground">{approval.appName}</p> : null}
-      {approval.responseCapability !== "live" ? (
+      {approval.responseCapability === "not_resumable" ? (
         <p className="mt-2 text-warning">
           <T>Provider process is gone. Interrupt or restart the child thread to respond.</T>
         </p>
@@ -75,7 +75,7 @@ function ChildApproval({
           environmentId={entry.thread.environmentId}
           requestId={approval.requestId}
           isResponding={responding}
-          canRespond={approval.responseCapability === "live"}
+          canRespond={approval.responseCapability !== "not_resumable"}
           disabled={!canRespond}
           options={approval.options}
           onRespondToApproval={async (requestId, decision) => {

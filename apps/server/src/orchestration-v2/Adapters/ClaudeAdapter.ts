@@ -282,7 +282,7 @@ import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapsh
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
-  t3CodeOrchestrationInstructions,
+  t3OrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
@@ -3076,6 +3076,7 @@ export function makeClaudeQueryOptions(input: {
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
   readonly homeWidgetsAvailable?: boolean;
+  readonly exploreToolEnabled?: boolean;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -3252,7 +3253,7 @@ export function makeClaudeQueryOptions(input: {
           CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
             ? ""
-            : t3CodeOrchestrationInstructions({
+            : t3OrchestrationInstructions(input.exploreToolEnabled, {
                 widgetRouting: input.homeWidgetsAvailable === true,
               }) +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
@@ -17333,6 +17334,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
               (flags) => flags.homeWidgets,
             ),
+            exploreToolEnabled: mcpSession?.exploreToolEnabled === true,
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}

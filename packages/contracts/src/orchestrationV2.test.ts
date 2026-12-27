@@ -17,6 +17,7 @@ import {
 import { ThreadTurnRepositoryDiff } from "./checkpointDiff.ts";
 import {
   latestProviderTurnForAttempt,
+  OrchestrationV2Command,
   repositoryRewindCheckpoint,
   OrchestrationV2CheckpointScopeJson,
   OrchestrationV2ProviderCapabilities,
@@ -62,6 +63,33 @@ describe("orchestration V2 contracts", () => {
     };
 
     expect(encode(decode(strategy))).toEqual(strategy);
+  });
+
+  it("exposes explore override and clearing without public grant or server approval commands", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2Command);
+    const common = { commandId: "command:explore", threadId: "thread:explore" };
+    expect(
+      decode({
+        type: "thread.explore.set",
+        ...common,
+        exploreTool: null,
+        clearGrantedRoots: true,
+        exploreGrantedRoots: ["/injected"],
+        roots: ["/injected"],
+      }),
+    ).toEqual({
+      type: "thread.explore.set",
+      ...common,
+      exploreTool: null,
+      clearGrantedRoots: true,
+    });
+    for (const type of [
+      "thread.explore.grant",
+      "server_approval.record",
+      "server_approval.cancel",
+    ]) {
+      expect(() => decode({ type, ...common, roots: ["/outside"] })).toThrow();
+    }
   });
 
   it("decodes thread event types from a newer server as skippable items", () => {

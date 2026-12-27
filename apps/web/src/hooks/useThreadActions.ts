@@ -392,6 +392,9 @@ export function useThreadActions() {
   const setThreadAutoSettleMutation = useOrchestrationCommand(threadEnvironment.setAutoSettle, {
     reportFailure: false,
   });
+  const setThreadExploreMutation = useOrchestrationCommand(threadEnvironment.setExplore, {
+    reportFailure: false,
+  });
   const reorderPinnedThreadMutation = useOrchestrationCommand(threadEnvironment.reorderPin, {
     reportFailure: false,
   });
@@ -1310,6 +1313,14 @@ export function useThreadActions() {
     reorderActiveThread,
     markThreadUnread,
     setThreadAutoSettle,
+    setThreadExplore: (
+      target: ScopedThreadRef,
+      input: { exploreTool?: "on" | "off" | null; clearGrantedRoots?: boolean },
+    ) =>
+      setThreadExploreMutation({
+        environmentId: target.environmentId,
+        input: { threadId: target.threadId, ...input },
+      }),
     turnThreadIntoProject: (target: ScopedThreadRef) =>
       createProjectFromThread({
         environmentId: target.environmentId,

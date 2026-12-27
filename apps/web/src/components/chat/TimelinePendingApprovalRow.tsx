@@ -39,7 +39,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.
   const { pushHooks } = approval;
   const label = pushHooks ? PUSH_HOOKS_APPROVAL_LABEL : presentation.label;
-  const canRespond = approval.responseCapability === "live";
+  const canRespond = approval.responseCapability !== "not_resumable";
   return (
     <div
       role="group"

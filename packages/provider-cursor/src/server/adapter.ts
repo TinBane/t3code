@@ -3102,6 +3102,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           mcpServers: Record<string, McpServerConfig> | undefined,
           hasDeviceTools: boolean,
           hasBrowserTools: boolean,
+          exploreToolEnabled: boolean,
           delivered: {
             readonly orchestration: boolean;
             readonly device: boolean;
@@ -3129,6 +3130,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             hasT3Mcp: mcpServers !== undefined,
             hasDeviceTools,
             hasBrowserTools,
+            exploreToolEnabled,
             orchestrationDelivered: delivered.orchestration,
             deviceInstructionsDelivered: delivered.device,
             browserInstructionsDelivered: delivered.browser,
@@ -3299,6 +3301,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                         mcpServers,
                         hasDeviceTools,
                         hasBrowserTools,
+                        mcpSession?.exploreToolEnabled === true,
                         delivered,
                         dropped?.text,
                       );

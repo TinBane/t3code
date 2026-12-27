@@ -32,6 +32,25 @@ const baseState: ThreadActionMenuState = {
 };
 
 describe("buildThreadActionMenuItems", () => {
+  it("shows the effective explore state, override and revocable folder grants", () => {
+    const explore = { enabled: true, override: null, grantedRoots: ["/outside/docs"] };
+    const menu = buildThreadActionMenuItems({ ...baseState, explore }).find(
+      (item) => item.id === "explore",
+    );
+    expect(menu).toMatchObject({ label: "Explore tool", checked: true });
+    expect(menu?.children).toEqual([
+      { id: "explore:on", label: "On", checked: false },
+      { id: "explore:off", label: "Off", checked: false },
+      { id: "explore:default", label: "Follow settings", checked: true },
+      { id: "explore:root:/outside/docs", label: "/outside/docs", disabled: true },
+      { id: "explore:clear", label: "Clear folder access", separatorBefore: true },
+    ]);
+    const denied = buildThreadActionMenuItems({ ...baseState, explore, canOperate: false }).find(
+      (item) => item.id === "explore",
+    );
+    expect(denied?.disabled).toBe(true);
+    expect(denied?.children?.every((item) => item.disabled)).toBe(true);
+  });
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
     (reversed) => {

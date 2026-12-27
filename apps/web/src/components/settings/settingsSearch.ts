@@ -687,6 +687,13 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "explore-tool",
+    title: msg("Explore tool"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("explore search read files folders agent tools beta")],
+  },
+  {
     id: "worktree-fast-checkout",
     title: msg("Fast worktree checkout"),
     to: "/settings/labs",

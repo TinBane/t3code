@@ -99,6 +99,24 @@ describe("declining approvals before sending", () => {
     expect(respond).not.toHaveBeenCalled();
   });
 
+  it("keeps server approvals answerable and declines them before sending", async () => {
+    const pending = derivePendingThreadRequests({
+      runtimeRequests: [
+        {
+          ...projection.runtimeRequests[0]!,
+          kind: "file-read",
+          responseCapability: { type: "server" },
+        },
+      ],
+      turnItems: [],
+    });
+    expect(pending.approvals[0]?.responseCapability).toBe("server");
+    const respond = vi.fn<ApprovalResponder>(async () => AsyncResult.success(undefined));
+    expect(await declinePendingApprovals(pending.approvals, respond)).toBe(true);
+    expect(respond).toHaveBeenCalledWith(requestId, "decline");
+    expect(await sendApprovalFeedback(pending.approvals[0]!, "Try again", respond)).toBe(false);
+  });
+
   it("sends feedback only to the displayed request, leaving other approvals pending", async () => {
     const respond = vi.fn<ApprovalResponder>(async () => AsyncResult.success(undefined));
     const pending = derivePendingThreadRequests({

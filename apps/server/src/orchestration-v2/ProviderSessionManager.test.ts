@@ -350,6 +350,7 @@ function makeThreadCreatedEvent(input: {
   readonly projectId?: ProjectId;
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly exploreTool?: "on" | "off" | null;
 }) {
   return Effect.gen(function* () {
     const projectId =
@@ -371,6 +372,7 @@ function makeThreadCreatedEvent(input: {
       modelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
+      exploreTool: input.exploreTool ?? null,
       branch: null,
       worktreePath: null,
       activeProviderThreadId: providerThreadId,
@@ -2628,9 +2630,17 @@ it.effect(
     }),
 );
 
-it.effect(
-  "ProviderSessionManagerV2 withholds the preview capability when agent browser access is off",
-  () =>
+it.effect.each([
+  { exploreTool: null, global: undefined, expected: false },
+  { exploreTool: null, global: false, expected: false },
+  { exploreTool: null, global: true, expected: true },
+  { exploreTool: "on" as const, global: false, expected: true },
+  { exploreTool: "off" as const, global: true, expected: false },
+  { exploreTool: "on" as const, global: undefined, expected: true },
+  { exploreTool: "off" as const, global: undefined, expected: false },
+])(
+  "ProviderSessionManagerV2 resolves explore ($exploreTool, $global) while withholding preview",
+  ({ exploreTool, global, expected }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const mcpConfigs = yield* Ref.make<
@@ -2649,7 +2659,7 @@ it.effect(
         });
 
         yield* eventSink.write({
-          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now, exploreTool })],
         });
         yield* manager.open({
           threadId,
@@ -2661,6 +2671,7 @@ it.effect(
         const captured = (yield* Ref.get(mcpConfigs))[0];
         assert.isDefined(captured);
         assert.equal(captured?.browserToolsAvailable, false);
+        assert.equal(captured?.exploreToolEnabled, expected);
         const token = captured?.authorizationHeader.replace(/^Bearer\s+/, "");
         const resolved = yield* registry.resolve(token!);
         assert.deepEqual(
@@ -2679,6 +2690,7 @@ it.effect(
             mcpConfigs,
             serverSettingsLayer: ServerSettings.layerTest({
               enableAgentBrowserAccess: false,
+              ...(global === undefined ? {} : { exploreToolEnabled: global }),
             }).pipe(Layer.orDie),
           }),
         ),

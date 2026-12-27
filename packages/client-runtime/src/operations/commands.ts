@@ -742,6 +742,23 @@ export const pinThread = Effect.fn("EnvironmentCommands.pinThread")(function* (
 export interface SetThreadAutoSettleInput extends ThreadCommandInput {
   readonly enabled: boolean;
 }
+export interface SetThreadExploreInput extends ThreadCommandInput {
+  readonly exploreTool?: "on" | "off" | null;
+  readonly clearGrantedRoots?: boolean;
+}
+export const setThreadExplore = Effect.fn("EnvironmentCommands.setThreadExplore")(function* (
+  input: SetThreadExploreInput,
+) {
+  return yield* dispatch({
+    type: "thread.explore.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    ...(input.exploreTool === undefined ? {} : { exploreTool: input.exploreTool }),
+    ...(input.clearGrantedRoots === undefined
+      ? {}
+      : { clearGrantedRoots: input.clearGrantedRoots }),
+  });
+});
 export const setThreadAutoSettle = Effect.fn("EnvironmentCommands.setThreadAutoSettle")(function* (
   input: SetThreadAutoSettleInput,
 ) {

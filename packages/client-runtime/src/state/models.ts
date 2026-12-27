@@ -261,6 +261,8 @@ export interface EnvironmentThreadShell {
     | import("@t3tools/contracts/orchestrationV2").OrchestrationV2LimitRecovery
     | null;
   readonly pinnedAt: string | null;
+  readonly exploreTool?: "on" | "off" | null;
+  readonly exploreGrantedRoots?: readonly string[];
   readonly autoSettleDisabledAt?: string | null;
   readonly pinOrderKey: string | null;
   readonly activeOrderKey: string | null;
@@ -457,6 +459,8 @@ export function presentThreadShell(
     snoozedAt: nullableIso(thread.snoozedAt ?? null),
     limitRecovery: thread.limitRecovery ?? null,
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
+    exploreTool: thread.exploreTool ?? null,
+    exploreGrantedRoots: thread.exploreGrantedRoots ?? [],
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
     pinOrderKey: thread.pinOrderKey ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,

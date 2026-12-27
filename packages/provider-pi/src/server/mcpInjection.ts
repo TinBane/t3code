@@ -12,6 +12,7 @@ import {
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
+  T3_PI_EXPLORE_TOOL_ENABLED_ENV,
 } from "./mcpExtensionSource.ts";
 
 const RESERVED_PI_LAUNCH_ARGUMENTS = new Set([
@@ -303,6 +304,7 @@ export function buildPiRpcLaunch(input: {
   delete environment[T3_MCP_BEARER_ENV];
   delete environment[T3_MCP_BROWSER_TOOLS_ENV];
   delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
+  delete environment[T3_PI_EXPLORE_TOOL_ENABLED_ENV];
 
   return {
     args,
@@ -322,6 +324,7 @@ export function buildPiRpcLaunch(input: {
             [T3_MCP_URL_ENV]: input.mcpSession.endpoint,
             [T3_MCP_BROWSER_TOOLS_ENV]:
               input.mcpSession.capabilities?.has("preview") === true ? "1" : "0",
+            [T3_PI_EXPLORE_TOOL_ENABLED_ENV]: String(input.mcpSession.exploreToolEnabled === true),
             [T3_MCP_BEARER_ENV]: bearerTokenFromAuthorizationHeader(
               input.mcpSession.authorizationHeader,
             ),

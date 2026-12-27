@@ -926,6 +926,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.snooze":
     case "thread.unsnooze":
     case "thread.auto-settle.set":
+    case "thread.explore.set":
+    case "thread.explore.grant":
     case "thread.pin":
     case "thread.unpin":
     case "thread.pin.reorder":
@@ -989,6 +991,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "delegated_task.completion-delivery.dispose":
     case "thread.created.record":
       return command.parentThreadId;
+    case "server_approval.record":
+    case "server_approval.cancel":
     case "secret_request.record":
     case "link_request.record":
     case "feedback_request.record":
@@ -5340,6 +5344,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
       ...(group === undefined ? {} : { group }),
       activeProviderThreadId: null,
+      exploreTool: null,
+      exploreGrantedRoots: [],
       pullRequests:
         command.reviewPullRequest === undefined
           ? []
@@ -5767,6 +5773,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.snooze"
           | "thread.unsnooze"
           | "thread.auto-settle.set"
+          | "thread.explore.set"
+          | "thread.explore.grant"
           | "thread.pin"
           | "thread.unpin"
           | "thread.pin.reorder"
@@ -5978,6 +5986,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.type === "thread.snooze" ||
         command.type === "thread.unsnooze" ||
         command.type === "thread.auto-settle.set" ||
+        command.type === "thread.explore.set" ||
+        command.type === "thread.explore.grant" ||
         command.type === "thread.pin" ||
         command.type === "thread.unpin" ||
         command.type === "thread.pin.reorder" ||
@@ -6620,6 +6630,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             updatedAt: unchanged ? thread.updatedAt : now,
           };
         }
+        case "thread.explore.set":
+          return {
+            ...thread,
+            ...(command.exploreTool === undefined ? {} : { exploreTool: command.exploreTool }),
+            ...(command.clearGrantedRoots ? { exploreGrantedRoots: [] } : {}),
+            updatedAt: now,
+          };
+        case "thread.explore.grant":
+          return {
+            ...thread,
+            exploreGrantedRoots: [
+              ...new Set([...(thread.exploreGrantedRoots ?? []), ...command.roots]),
+            ],
+            updatedAt: now,
+          };
         case "thread.pin": {
           const alreadyPinned = thread.pinnedAt != null;
           const promotes = thread.settledOverride === "settled" || thread.snoozedUntil != null;
@@ -7199,6 +7224,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.unsnoozed" as const;
         case "thread.auto-settle.set":
           return "thread.auto-settle-set" as const;
+        case "thread.explore.set":
+        case "thread.explore.grant":
+          return "thread.explore.updated" as const;
         case "thread.pin":
           return "thread.pinned" as const;
         case "thread.unpin":
@@ -14246,6 +14274,123 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const dispatchServerApprovalRecord = Effect.fn("Orchestrator.dispatchServerApprovalRecord")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "server_approval.record" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const projection = yield* projectionStore
+        .getThreadRecords(command.threadId, ["runs", "nodes", "runtimeRequests"], {
+          messageRoles: [],
+        })
+        .pipe(mapDispatchError(command));
+      const run = projection.runs.findLast(isActiveRun);
+      const root = projection.nodes.find((node) => node.id === run?.rootNodeId);
+      if (
+        run === undefined ||
+        run.id !== command.runId ||
+        root === undefined ||
+        root.runId !== run.id ||
+        root.kind !== "root_turn" ||
+        !isOrchestrationV2WorkActive(root.status) ||
+        (yield* stopReachedRun(command, command.threadId, run.id))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Run ${command.runId} has no active current root.`,
+        });
+      }
+      if (
+        projection.nodes.some((node) => node.id === command.nodeId) ||
+        projection.runtimeRequests.some((request) => request.id === command.requestId) ||
+        (yield* projectionStore
+          .getTurnItem({ threadId: command.threadId, itemId: command.turnItemId })
+          .pipe(mapDispatchError(command))) !== null
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Server approvals require new child node, request and turn item ids.",
+        });
+      }
+      const now = yield* DateTime.now;
+      const base = {
+        threadId: command.threadId,
+        runId: run.id,
+        nodeId: command.nodeId,
+        occurredAt: now,
+      };
+      const emitEvent = emit(events, command);
+      yield* emitEvent({
+        ...base,
+        type: "node.updated",
+        payload: {
+          id: command.nodeId,
+          threadId: command.threadId,
+          runId: run.id,
+          parentNodeId: root.id,
+          rootNodeId: root.id,
+          kind: "approval_request",
+          status: "waiting",
+          countsForRun: false,
+          providerThreadId: run.providerThreadId,
+          providerTurnId: root.providerTurnId,
+          nativeItemRef: null,
+          runtimeRequestId: command.requestId,
+          checkpointScopeId: null,
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+      yield* emitEvent({
+        ...base,
+        type: "runtime-request.updated",
+        payload: {
+          id: command.requestId,
+          nodeId: command.nodeId,
+          providerTurnId: root.providerTurnId,
+          nativeRequestRef: null,
+          kind: "file-read",
+          status: "pending",
+          responseCapability: { type: "server" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      yield* emitEvent({
+        ...base,
+        type: "turn-item.updated",
+        payload: {
+          id: command.turnItemId,
+          threadId: command.threadId,
+          runId: run.id,
+          nodeId: command.nodeId,
+          providerThreadId: run.providerThreadId,
+          providerTurnId: root.providerTurnId,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: yield* nextTurnItemOrdinal(projection),
+          type: "approval_request",
+          requestId: command.requestId,
+          requestKind: "file-read",
+          title: "Explore wants to read outside this thread's folder",
+          prompt: `Read-only access to these folders:\n${command.roots.join("\n")}`,
+          serverExploreRoots: [...new Set(command.roots)],
+          options: [
+            { decision: "accept", label: "Allow once" },
+            { decision: "acceptForSession", label: "Allow for this thread" },
+            { decision: "decline", label: "Decline" },
+          ],
+          status: "waiting",
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        },
+      });
+    },
+  );
+
   const dispatchRuntimeRequestRespond = Effect.fn("Orchestrator.dispatchRuntimeRequestRespond")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
@@ -14280,6 +14425,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: runtimeRequest.responseCapability.reason,
         });
+      }
+      if (
+        runtimeRequest.responseCapability.type === "server" &&
+        (command.decision === undefined ||
+          !["accept", "acceptForSession", "decline", "cancel"].includes(command.decision))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Server approvals require accept, acceptForSession, decline or cancel.",
+        });
+      }
+      if (
+        runtimeRequest.responseCapability.type === "server" &&
+        (command.decision === "accept" || command.decision === "acceptForSession")
+      ) {
+        const { runs } = yield* projectionStore
+          .getThreadRecords(command.threadId, ["runs"])
+          .pipe(mapDispatchError(command));
+        const run = runs.find((candidate) => candidate.id === context.node?.runId);
+        if (
+          run === undefined ||
+          !isActiveRun(run) ||
+          run.rootNodeId !== context.node?.rootNodeId ||
+          (yield* stopReachedRun(command, command.threadId, run.id))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "This explore approval belongs to a stopped or ended run.",
+          });
+        }
       }
       if (
         command.feedback !== undefined &&
@@ -14473,7 +14650,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = yield* DateTime.now;
       const resolvedRequest = {
         ...runtimeRequest,
-        status: "resolved" as const,
+        status:
+          runtimeRequest.responseCapability.type === "server" && command.decision === "cancel"
+            ? ("cancelled" as const)
+            : ("resolved" as const),
         resolvedAt: now,
         ...(command.decision === undefined ? {} : { decision: command.decision }),
         ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
@@ -14481,6 +14661,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const emitEvent = emit(events, command);
       const requestNode = context.node;
+      if (
+        runtimeRequest.responseCapability.type === "server" &&
+        command.decision === "acceptForSession"
+      ) {
+        if (
+          approvalTurnItem?.type !== "approval_request" ||
+          approvalTurnItem.serverExploreRoots === undefined
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The folders for this server approval were not found.",
+          });
+        }
+        const thread = yield* projectionStore
+          .getThread(command.threadId)
+          .pipe(mapDispatchError(command));
+        yield* emitEvent({
+          type: "thread.explore.updated",
+          threadId: command.threadId,
+          occurredAt: now,
+          payload: {
+            ...thread,
+            exploreGrantedRoots: [
+              ...new Set([
+                ...(thread.exploreGrantedRoots ?? []),
+                ...approvalTurnItem.serverExploreRoots,
+              ]),
+            ],
+            updatedAt: now,
+          },
+        });
+      }
       // A live answer already reached the agent; clients fold its record into the question card.
       // Without a stamped responder the answer stays only on the question, not as anyone's message.
       const userReply =
@@ -14724,6 +14937,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);
+    },
+  );
+
+  const dispatchServerApprovalCancel = Effect.fn("Orchestrator.dispatchServerApprovalCancel")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "server_approval.cancel" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      const context = yield* projectionStore
+        .getRuntimeResponseContext(command.threadId, command.requestId)
+        .pipe(mapDispatchError(command));
+      if (context.request === undefined || context.request.status !== "pending") return;
+      if (context.request.responseCapability.type !== "server") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Only server approvals can be cancelled by this command.",
+        });
+      }
+      yield* dispatchRuntimeRequestRespond(
+        {
+          ...command,
+          type: "runtime-request.respond",
+          decision: "cancel",
+        },
+        events,
+        effects,
+      );
     },
   );
 
@@ -20136,6 +20378,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.snooze":
       case "thread.unsnooze":
       case "thread.auto-settle.set":
+      case "thread.explore.set":
+      case "thread.explore.grant":
       case "thread.pin":
       case "thread.unpin":
       case "thread.pin.reorder":
@@ -20255,6 +20499,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "runtime-request.respond":
         yield* dispatchRuntimeRequestRespond(command, events, effects);
+        break;
+      case "server_approval.record":
+        yield* dispatchServerApprovalRecord(command, events);
+        break;
+      case "server_approval.cancel":
+        yield* dispatchServerApprovalCancel(command, events, effects);
         break;
       case "thread.user-input.dismiss":
         yield* dispatchThreadUserInputDismiss(command, events, effects);
@@ -20668,6 +20918,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.stop" ||
           (command.type === "run.interrupt" && command.allowAlreadySettled === true) ||
           command.type === "subagent.stop" ||
+          command.type === "server_approval.cancel" ||
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||
           command.type === "queued-run.reorder" ||

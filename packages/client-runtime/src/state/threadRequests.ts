@@ -51,7 +51,7 @@ export async function declinePendingApprovals(
 ): Promise<boolean> {
   for (const approval of approvals) {
     // A request the provider can no longer answer has nothing to decline.
-    if (approval.responseCapability !== "live") continue;
+    if (approval.responseCapability === "not_resumable") continue;
     if ((await respond(approval.requestId, "decline"))?._tag !== "Success") return false;
   }
   return true;
@@ -68,7 +68,7 @@ export interface ThreadPendingApproval {
   /** Set when T3 Code itself asks to run a repository's push hooks; `detail` is the same in one sentence. */
   readonly pushHooks?: ProviderApprovalPushHooks;
   readonly options?: ReadonlyArray<ProviderApprovalOption>;
-  readonly responseCapability: "live" | "not_resumable";
+  readonly responseCapability: "live" | "server" | "not_resumable";
   readonly supportsFeedback?: boolean;
 }
 
@@ -593,7 +593,10 @@ export function derivePendingThreadRequests(
       ...(item?.type === "approval_request" && item.options !== undefined
         ? { options: item.options }
         : {}),
-      responseCapability: responseCapability === "live" ? "live" : "not_resumable",
+      responseCapability:
+        responseCapability === "live" || responseCapability === "server"
+          ? responseCapability
+          : "not_resumable",
       ...(request.responseCapability.type === "live" && request.responseCapability.supportsFeedback
         ? { supportsFeedback: true }
         : {}),

@@ -167,6 +167,7 @@ import {
   useProjects,
   useServerConfigEnvironmentIds,
   useQuietThreadShells,
+  readEnvironmentExploreToolEnabled,
   readEnvironmentThreadGroupsEnabled,
 } from "../state/entities";
 import { usePagePanelRef } from "../state/pagePanel";
@@ -1047,6 +1048,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     confirmAndUnpinThread,
     requestThreadGroupUnpinConfirmation,
     requestThreadsUnpinConfirmation,
+    setThreadExplore,
     turnThreadIntoProject,
     reorderPinnedThread,
     reorderActiveThread,
@@ -3442,6 +3444,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 branch: thread.branch ?? null,
                 isPinned,
                 isSettled,
+                explore: {
+                  enabled:
+                    thread.exploreTool == null
+                      ? readEnvironmentExploreToolEnabled(thread.environmentId)
+                      : thread.exploreTool === "on",
+                  override: thread.exploreTool ?? null,
+                  grantedRoots: thread.exploreGrantedRoots ?? [],
+                },
                 isSnoozed,
                 canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
                 isRegeneratingTitle,
@@ -3509,6 +3519,36 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             if (wasPoppedOut) closeThreadPopout(threadRef);
             else popOutThread(threadRef, messages);
             return;
+          case "explore:on":
+          case "explore:off":
+          case "explore:default":
+          case "explore:clear": {
+            const result = await setThreadExplore(
+              threadRef,
+              clicked.value === "explore:clear"
+                ? { clearGrantedRoots: true }
+                : {
+                    exploreTool:
+                      clicked.value === "explore:default"
+                        ? null
+                        : clicked.value === "explore:on"
+                          ? "on"
+                          : "off",
+                  },
+            );
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Failed to update Explore`,
+                  description:
+                    thrownErrorMessage(error, messages) ?? gt`The thread could not be updated.`,
+                }),
+              );
+            }
+            return;
+          }
           case "settle":
             attemptSettle(threadRef);
             return;

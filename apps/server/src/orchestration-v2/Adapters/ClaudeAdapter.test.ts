@@ -1077,6 +1077,39 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.notInclude(encodeJsonString(logged), "secret-settings-key");
   });
 
+  it.each([undefined, false, true])(
+    "gates the explore hint with exploreToolEnabled=%s",
+    (exploreToolEnabled) => {
+      const append = (mcp: boolean) =>
+        (
+          ClaudeAdapter.makeClaudeQueryOptions({
+            modelSelection: {
+              instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+              model: "claude-opus-5-5",
+            },
+            nativeThreadId: "native-thread-claude-explore",
+            resume: false,
+            cwd: "/workspace",
+            ...(mcp
+              ? {
+                  mcpServers: { "t3-code": { type: "http" as const, url: "http://127.0.0.1/mcp" } },
+                }
+              : {}),
+            deviceToolsAvailable: mcp,
+            browserToolsAvailable: false,
+            agentFeedback: "off",
+            exploreToolEnabled: exploreToolEnabled === true,
+            environment: {},
+          }).systemPrompt as { readonly append?: string }
+        ).append ?? "";
+      const text = append(true);
+      assert.equal(text.includes("### Code exploration"), exploreToolEnabled === true);
+      assert.equal(text.includes("select:mcp__t3-code__explore"), exploreToolEnabled === true);
+      assert.include(text, T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH);
+      assert.notInclude(append(false), "### Code exploration");
+    },
+  );
+
   it("gives native subagents browser and device blocks only with the corresponding access", async () => {
     const NOT_INSTALLED_BROWSER_RULE =
       "A browser tool that project docs name but that is not installed is no reason to switch: use preview, and do not install it.";

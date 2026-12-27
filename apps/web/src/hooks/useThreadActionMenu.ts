@@ -53,6 +53,8 @@ import {
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { readLocalApi } from "../localApi";
 import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { serverEnvironment } from "../state/server";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -100,6 +102,7 @@ export function useThreadActionMenu(input: {
     pinThread,
     confirmAndUnpinThread,
     setThreadAutoSettle,
+    setThreadExplore,
     archiveThread,
     deleteThread,
     markThreadUnread,
@@ -162,6 +165,15 @@ export function useThreadActionMenu(input: {
         isPinned: thread.pinnedAt != null,
         isSettled: supports.settlement && thread.settledOverride === "settled",
         autoSettleEnabled: thread.autoSettleDisabledAt == null,
+        explore: {
+          enabled:
+            thread.exploreTool == null
+              ? appAtomRegistry.get(serverEnvironment.settingsValueAtom(threadRef.environmentId))
+                  ?.exploreToolEnabled === true
+              : thread.exploreTool === "on",
+          override: thread.exploreTool ?? null,
+          grantedRoots: thread.exploreGrantedRoots ?? [],
+        },
         isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
         canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
         isRegeneratingTitle,
@@ -233,6 +245,22 @@ export function useThreadActionMenu(input: {
           return;
         case "ungroup":
           void setThreadGroups(ungrouped([thread]));
+          return;
+        case "explore:on":
+        case "explore:off":
+        case "explore:default":
+        case "explore:clear":
+          await reportFailure(m(msg("Failed to update Explore")), () =>
+            setThreadExplore(
+              threadRef,
+              action === "explore:clear"
+                ? { clearGrantedRoots: true }
+                : {
+                    exploreTool:
+                      action === "explore:default" ? null : action === "explore:on" ? "on" : "off",
+                  },
+            ),
+          );
           return;
         case "find":
           onFind?.(threadRef);

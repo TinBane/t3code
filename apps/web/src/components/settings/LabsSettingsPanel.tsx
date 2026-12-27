@@ -60,6 +60,7 @@ export function LabsSettingsPanel() {
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
         <BackgroundCompactionRow />
+        <ExploreToolRow />
         <FastWorktreeCheckoutRow />
         {isElectron && !isMacPlatform(navigator.platform) ? <KeepRunningInTrayRow /> : null}
         <DeleteOldToolCallsRow />
@@ -462,6 +463,29 @@ function BackgroundCompactionRow() {
             updateSettings({ backgroundCompactionEnabled: Boolean(checked) })
           }
           aria-label={gt`Background compaction`}
+        />
+      }
+    />
+  );
+}
+
+function ExploreToolRow() {
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const searchableSetting = useSearchableSetting();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("explore-tool")}
+      settingKeys={["exploreToolEnabled"]}
+      description={gt`Let agents search and read files with the Explore tool by default; each thread can override this.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["exploreToolEnabled"]}
+          checked={settings.exploreToolEnabled}
+          onCheckedChange={(checked) => updateSettings({ exploreToolEnabled: Boolean(checked) })}
+          aria-label={gt`Explore tool`}
         />
       }
     />

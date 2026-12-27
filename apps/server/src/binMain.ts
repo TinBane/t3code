@@ -49,6 +49,11 @@ export async function runCliCommand() {
     enableCliCompileCache();
     const { runAcpMcpCliFastPath } = await import("./mcp/AcpMcpStdioBridge.ts");
     await runAcpMcpCliFastPath(command, process.argv.slice(3));
+  } else if (command === "__explore-sandbox") {
+    // Spawned per explore call, so reuse the compiled Effect chunks.
+    enableCliCompileCache();
+    const { runExploreSandbox } = await import("./mcp/toolkits/explore/sandbox.ts");
+    runExploreSandbox();
   } else if (command === "__shell-open") {
     const { runWindowsShellOpenWorker } = await import("./process/windowsShellOpenWorker.ts");
     runWindowsShellOpenWorker();

@@ -651,6 +651,19 @@ export const layerWithOptions = (
         ),
         toolOverrides: thread.toolOverrides,
       });
+      const exploreToolEnabled = Effect.fn("ProviderSessionManagerV2.exploreToolEnabled")(
+        function* (threadId: ThreadId) {
+          const thread = yield* projectionStore.getThread(threadId);
+          if (thread.exploreTool !== null && thread.exploreTool !== undefined)
+            return thread.exploreTool === "on";
+          if (Option.isNone(serverSettings)) return false;
+          return yield* serverSettings.value.getSettings.pipe(
+            Effect.map((settings) => settings.exploreToolEnabled ?? false),
+            Effect.orElseSucceed(() => false),
+          );
+        },
+        Effect.orElseSucceed(() => false),
+      );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
           if (Option.isNone(serverSettings))
@@ -918,6 +931,7 @@ export const layerWithOptions = (
             } = yield* agentAccessSettings(threadId);
             const routedFingerprint = mcpGatewayEnabled ? configured.fingerprint : undefined;
             const tools = yield* withEnvironmentReferences(threadId, configured);
+            const resolvedExploreToolEnabled = yield* exploreToolEnabled(threadId);
             const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
               "orchestration",
               "worktree",
@@ -975,6 +989,7 @@ export const layerWithOptions = (
                     mcpProject,
                     ...gatewayHooks(threadId, routedFingerprint),
                     tools: yield* routeThroughGateway(existing, tools),
+                    exploreToolEnabled: resolvedExploreToolEnabled,
                   });
                 }).pipe(
                   Effect.onInterrupt(() =>
@@ -1010,6 +1025,7 @@ export const layerWithOptions = (
               mcpProject,
               ...gatewayHooks(threadId, routedFingerprint),
               tools: yield* routeThroughGateway(credential.config, tools),
+              exploreToolEnabled: resolvedExploreToolEnabled,
               hasPendingWake: Effect.gen(function* () {
                 // Before the watches: a command gone from here has already ended its watch.
                 const agentEnds = [

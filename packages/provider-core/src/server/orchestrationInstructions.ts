@@ -60,12 +60,35 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
 - Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
 ];
 
-export const t3CodeOrchestrationInstructions = (options: T3CodeOrchestrationOptions = {}) => `
+export const T3_CODE_EXPLORE_TOOL_INSTRUCTIONS = `### Code exploration
 
-${t3CodeOrchestrationSections(true, options).join("\n\n")}
+- For code discovery that needs three or more searches or file reads, use \`explore\`: one read-only JavaScript program that runs the searches and reads in parallel and returns only what you need. Prefer it over chains of separate search and read calls; a single lookup can use your own tools.`;
+
+export const T3_CODE_EXPLORE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = `${T3_CODE_EXPLORE_TOOL_INSTRUCTIONS} Load it with ToolSearch \`select:mcp__t3-code__explore\`.`;
+
+const plainOrchestrationInstructions = (exploreToolEnabled = false) => `
+
+${t3CodeOrchestrationSections().join("\n\n")}${exploreToolEnabled ? `\n\n${T3_CODE_EXPLORE_TOOL_INSTRUCTIONS}` : ""}
 `;
 
-export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = t3CodeOrchestrationInstructions();
+// Claude consumes this string directly; Codex consumes the section array above.
+export const t3CodeOrchestrationInstructions = (
+  options: T3CodeOrchestrationOptions = {},
+  exploreToolEnabled = false,
+) => `
+
+${t3CodeOrchestrationSections(true, options).join("\n\n")}${exploreToolEnabled ? `\n\n${T3_CODE_EXPLORE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}` : ""}
+`;
+
+/** The Claude string with the explore hint, as a thread with the explore tool on receives it. */
+export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = t3CodeOrchestrationInstructions({}, true);
+
+export function t3OrchestrationInstructions(
+  exploreToolEnabled = false,
+  options: T3CodeOrchestrationOptions = {},
+): string {
+  return t3CodeOrchestrationInstructions(options, exploreToolEnabled);
+}
 
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
@@ -114,6 +137,7 @@ export interface T3AcpInstructionState {
   readonly hasDeviceTools: boolean;
   readonly hasBrowserTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
+  readonly exploreToolEnabled?: boolean | undefined;
 }
 
 export function t3AcpInstructions(state: T3AcpInstructionState): string {
@@ -125,7 +149,7 @@ export function t3AcpInstructions(state: T3AcpInstructionState): string {
       ? [
           ...(state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
           ...(state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+          plainOrchestrationInstructions(state.exploreToolEnabled).trim(),
           ...(state.toolExposure === "deferred-proxy"
             ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
             : []),
@@ -160,7 +184,8 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
     input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
-    input.previousState.toolExposure === input.state.toolExposure
+    input.previousState.toolExposure === input.state.toolExposure &&
+    (input.previousState.exploreToolEnabled === true) === (input.state.exploreToolEnabled === true)
   ) {
     return input.prompt;
   }
@@ -241,8 +266,12 @@ export function stripT3PromptInstructions(text: string): string {
   return text.slice(...t3UserTextRange(text));
 }
 
-const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>
-  T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+const orchestrationInstructions = (
+  hasDeviceTools: boolean,
+  hasBrowserTools: boolean,
+  exploreToolEnabled = false,
+) =>
+  plainOrchestrationInstructions(exploreToolEnabled) +
   (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : "") +
   (hasDeviceTools ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : "");
 
@@ -262,6 +291,7 @@ export function t3OrchestrationPrompt(input: {
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
+  readonly exploreToolEnabled?: boolean | undefined;
 }): string {
   if (!input.hasT3Mcp) return input.prompt;
   const instructions = [
@@ -274,7 +304,13 @@ export function t3OrchestrationPrompt(input: {
             ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
             : undefined,
         ]
-      : [orchestrationInstructions(input.hasDeviceTools, input.hasBrowserTools)]),
+      : [
+          orchestrationInstructions(
+            input.hasDeviceTools,
+            input.hasBrowserTools,
+            input.exploreToolEnabled,
+          ),
+        ]),
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
   return instructions.length === 0
@@ -286,6 +322,9 @@ export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
   hasBrowserTools: boolean,
+  exploreToolEnabled = false,
 ): string | undefined {
-  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools, hasBrowserTools) : undefined;
+  return hasT3Mcp
+    ? orchestrationInstructions(hasDeviceTools, hasBrowserTools, exploreToolEnabled)
+    : undefined;
 }

@@ -123,6 +123,335 @@ const liveSessionAdapter: typeof adapter = {
 };
 const layerLiveSessionTest = makeTestLayer(undefined, liveSessionAdapter);
 
+const createExploreThread = Effect.fn("test.createExploreThread")(function* () {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = ThreadId.make("thread:explore");
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make("create-explore"),
+    threadId,
+    projectId: ProjectId.make("project:explore"),
+    title: "Explore",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  return { orchestrator, projections, threadId };
+});
+
+const createExploreRun = Effect.fn("test.createExploreRun")(function* () {
+  const fixture = yield* createExploreThread();
+  const now = yield* DateTime.now;
+  const { threadId, projections } = fixture;
+  const run = {
+    id: RunId.make("run:explore"),
+    threadId,
+    ordinal: 1,
+    providerInstanceId: instanceId,
+    modelSelection,
+    providerThreadId: ProviderThreadId.make("provider-thread:explore"),
+    userMessageId: MessageId.make("message:explore"),
+    rootNodeId: NodeId.make("node:explore-root"),
+    activeAttemptId: null,
+    status: "running" as const,
+    requestedAt: now,
+    startedAt: now,
+    completedAt: null,
+    checkpointId: null,
+    contextHandoffId: null,
+  };
+  const root = {
+    id: run.rootNodeId,
+    threadId,
+    runId: run.id,
+    parentNodeId: null,
+    rootNodeId: run.rootNodeId,
+    kind: "root_turn" as const,
+    status: "running" as const,
+    countsForRun: true,
+    providerThreadId: run.providerThreadId,
+    providerTurnId: null,
+    nativeItemRef: null,
+    runtimeRequestId: null,
+    checkpointScopeId: null,
+    startedAt: now,
+    completedAt: null,
+  };
+  yield* projections.apply({
+    id: EventId.make("explore:run"),
+    type: "run.created",
+    threadId,
+    occurredAt: now,
+    payload: run,
+  });
+  yield* projections.apply({
+    id: EventId.make("explore:root"),
+    type: "node.updated",
+    threadId,
+    occurredAt: now,
+    payload: root,
+  });
+  const record = {
+    type: "server_approval.record" as const,
+    commandId: CommandId.make("explore:approval"),
+    threadId,
+    runId: run.id,
+    nodeId: NodeId.make("node:explore-approval"),
+    requestId: RuntimeRequestId.make("request:explore"),
+    turnItemId: TurnItemId.make("item:explore-approval"),
+    roots: ["/outside/a", "/outside/b"],
+  };
+  return { ...fixture, now, run, root, record };
+});
+
+it.effect("persists explore overrides and merged grants in thread JSON and shells", () =>
+  Effect.gen(function* () {
+    const { orchestrator, projections, threadId } = yield* createExploreThread();
+    const check = (exploreTool: "on" | "off" | null, exploreGrantedRoots: string[]) =>
+      Effect.gen(function* () {
+        const thread = yield* projections.getThread(threadId);
+        const shell = yield* projections.getThreadShell(threadId);
+        const fromProjection = ProjectionStore.threadShellFromProjection(
+          yield* projections.getThreadProjection(threadId),
+        );
+        for (const value of [thread, shell, fromProjection]) {
+          assert.equal(value?.exploreTool, exploreTool);
+          assert.deepEqual(value?.exploreGrantedRoots, exploreGrantedRoots);
+        }
+      });
+    yield* check(null, []);
+    for (const [index, roots] of [
+      ["/a", "/b"],
+      ["/b", "/c"],
+    ].entries()) {
+      yield* orchestrator.dispatch({
+        type: "thread.explore.grant",
+        commandId: CommandId.make(`grant:${index}`),
+        threadId,
+        roots,
+      });
+    }
+    yield* check(null, ["/a", "/b", "/c"]);
+    for (const exploreTool of ["on", "off", null] as const) {
+      const result = yield* orchestrator.dispatch({
+        type: "thread.explore.set",
+        commandId: CommandId.make(`override:${exploreTool}`),
+        threadId,
+        exploreTool,
+      });
+      assert.equal(result.storedEvents[0]?.event.type, "thread.explore.updated");
+      yield* check(exploreTool, ["/a", "/b", "/c"]);
+    }
+    yield* orchestrator.dispatch({
+      type: "thread.explore.set",
+      commandId: CommandId.make("clear-grants"),
+      threadId,
+      clearGrantedRoots: true,
+    });
+    yield* check(null, []);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["accept", "acceptForSession", "decline", "cancel"] as const)(
+  "resolves a server approval with %s without effects or ending its run",
+  (decision) =>
+    Effect.gen(function* () {
+      const { orchestrator, projections, threadId, run, root, record } = yield* createExploreRun();
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      yield* orchestrator.dispatch({
+        type: "thread.explore.grant",
+        commandId: CommandId.make("existing:explore-grant"),
+        threadId,
+        roots: ["/existing", record.roots[0]!],
+      });
+      const recorded = yield* orchestrator.dispatch(record);
+      assert.deepEqual(yield* outbox.listByCommandId(record.commandId), []);
+      const before = yield* projections.getThreadProjection(threadId);
+      const card = before.turnItems.find((item) => item.id === record.turnItemId);
+      assert.equal(card?.type, "approval_request");
+      if (card?.type !== "approval_request") return assert.fail("Missing approval card");
+      assert.equal(card.title, "Explore wants to read outside this thread's folder");
+      assert.include(card.prompt, "Read-only");
+      assert.deepEqual(
+        card.options?.map((option) => option.decision),
+        ["accept", "acceptForSession", "decline"],
+      );
+      assert.deepEqual(card.serverExploreRoots, record.roots);
+      assert.equal(recorded.storedEvents.length, 3);
+      assert.equal(before.runtimeRequests[0]?.responseCapability.type, "server");
+      for (const [index, invalid] of [undefined, "acceptAlways" as const].entries()) {
+        const rejected = yield* orchestrator
+          .dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make(`bad-decision:${index}`),
+            threadId,
+            requestId: record.requestId,
+            ...(invalid === undefined ? {} : { decision: invalid }),
+          })
+          .pipe(Effect.result);
+        assert.isTrue(Result.isFailure(rejected));
+        assert.equal(
+          (yield* projections.getThreadProjection(threadId)).runtimeRequests[0]?.status,
+          "pending",
+        );
+      }
+      const commandId = CommandId.make("respond:explore");
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId,
+        threadId,
+        requestId: record.requestId,
+        decision,
+      });
+      const after = yield* projections.getThreadProjection(threadId);
+      assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
+      assert.equal(
+        after.runtimeRequests[0]?.status,
+        decision === "cancel" ? "cancelled" : "resolved",
+      );
+      assert.equal(after.runtimeRequests[0]?.decision, decision);
+      const completed = decision === "accept" || decision === "acceptForSession";
+      assert.equal(
+        after.nodes.find((node) => node.id === record.nodeId)?.status,
+        completed ? "completed" : "cancelled",
+      );
+      assert.equal(
+        after.turnItems.find((item) => item.id === record.turnItemId)?.status,
+        completed ? "completed" : "cancelled",
+      );
+      assert.deepEqual(
+        after.nodes.find((node) => node.id === root.id),
+        root,
+      );
+      assert.deepEqual(after.runs[0], run);
+      assert.deepEqual(
+        after.thread.exploreGrantedRoots,
+        decision === "acceptForSession"
+          ? ["/existing", ...record.roots]
+          : ["/existing", record.roots[0]!],
+      );
+      assert.deepEqual(
+        (yield* projections.getThreadShell(threadId))?.exploreGrantedRoots,
+        after.thread.exploreGrantedRoots,
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["accept", "acceptForSession"] as const)(
+  "refuses server approval %s after Stop reaches a still-active run",
+  (decision) =>
+    Effect.gen(function* () {
+      const { orchestrator, projections, threadId, run, root, record, now } =
+        yield* createExploreRun();
+      yield* orchestrator.dispatch(record);
+      yield* projections.apply({
+        id: EventId.make("explore:stop"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make("stop:explore"),
+          threadId,
+          runId: run.id,
+          nodeId: root.id,
+          providerThreadId: run.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "completed",
+          title: "Interrupt requested",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "run_interrupt_request",
+          message: "Stop",
+        },
+      });
+      const rejected = yield* orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("stopped:respond"),
+          threadId,
+          requestId: record.requestId,
+          decision,
+        })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(rejected));
+      const after = yield* projections.getThreadProjection(threadId);
+      assert.equal(after.runs[0]?.status, "running");
+      assert.equal(after.runtimeRequests[0]?.status, "pending");
+      assert.deepEqual(after.thread.exploreGrantedRoots, []);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "cancels server approvals idempotently after their run ends and rejects stale or reused nodes",
+  () =>
+    Effect.gen(function* () {
+      const { orchestrator, projections, threadId, run, root, record, now } =
+        yield* createExploreRun();
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const reused = yield* orchestrator
+        .dispatch({ ...record, commandId: CommandId.make("record:reused"), nodeId: root.id })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(reused));
+      yield* orchestrator.dispatch(record);
+      const cancelled = {
+        type: "server_approval.cancel" as const,
+        commandId: CommandId.make("cancel:explore"),
+        threadId,
+        requestId: record.requestId,
+      };
+      yield* projections.apply({
+        id: EventId.make("explore:ended"),
+        type: "run.updated",
+        threadId,
+        occurredAt: now,
+        payload: { ...run, status: "completed", completedAt: now },
+      });
+      const stale = yield* orchestrator
+        .dispatch({
+          ...record,
+          commandId: CommandId.make("record:stale"),
+          nodeId: NodeId.make("new-node"),
+        })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(stale));
+      const late = yield* orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("ended:respond"),
+          threadId,
+          requestId: record.requestId,
+          decision: "acceptForSession",
+        })
+        .pipe(Effect.result);
+      assert.isTrue(Result.isFailure(late));
+      yield* orchestrator.dispatch(cancelled);
+      const projection = yield* projections.getThreadProjection(threadId);
+      assert.equal(projection.runtimeRequests[0]?.status, "cancelled");
+      assert.equal(projection.runtimeRequests[0]?.decision, "cancel");
+      assert.equal(
+        projection.turnItems.find((item) => item.id === record.turnItemId)?.status,
+        "cancelled",
+      );
+      assert.equal(projection.nodes.find((node) => node.id === record.nodeId)?.status, "cancelled");
+      assert.equal(projection.runs[0]?.status, "completed");
+      assert.deepEqual(yield* outbox.listByCommandId(cancelled.commandId), []);
+      const again = yield* orchestrator.dispatch({
+        ...cancelled,
+        commandId: CommandId.make("cancel:again"),
+      });
+      assert.deepEqual(again.storedEvents, []);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(
   (["provider.switch", "thread.model-selection.set"] as const).flatMap((type) =>
     [

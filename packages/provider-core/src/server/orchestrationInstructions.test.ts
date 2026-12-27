@@ -5,11 +5,83 @@ import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  t3CodeOrchestrationSections,
+  T3_CODE_EXPLORE_TOOL_INSTRUCTIONS,
+  T3_CODE_EXPLORE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
+  t3OrchestrationInstructions,
 } from "./orchestrationInstructions.ts";
 import { buildRuntimeInstructions } from "./runtimeInstructions.ts";
+
+describe("T3 explore instructions", () => {
+  it("give Claude the exact discovery hint and ToolSearch name, without adding it to Codex sections", () => {
+    const plain =
+      "### Code exploration\n\n- For code discovery that needs three or more searches or file reads, use `explore`: one read-only JavaScript program that runs the searches and reads in parallel and returns only what you need. Prefer it over chains of separate search and read calls; a single lookup can use your own tools.";
+    assert.equal(T3_CODE_EXPLORE_TOOL_INSTRUCTIONS, plain);
+    assert.equal(
+      T3_CODE_EXPLORE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+      plain + " Load it with ToolSearch `select:mcp__t3-code__explore`.",
+    );
+    assert.include(
+      T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+      T3_CODE_EXPLORE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+    );
+    assert.notInclude(t3CodeOrchestrationSections().join("\n"), "### Code exploration");
+    for (const section of [
+      ...t3CodeOrchestrationSections(),
+      T3_CODE_EXPLORE_TOOL_INSTRUCTIONS,
+      T3_CODE_EXPLORE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+    ])
+      assert.isBelow(Buffer.byteLength(section), 4000);
+  });
+
+  it.each([undefined, false, true])(
+    "gates the hint with exploreToolEnabled=%s",
+    (exploreToolEnabled) => {
+      const prompt = {
+        prompt: "Find code",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+        orchestrationDelivered: false,
+        deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
+        exploreToolEnabled,
+      };
+      const state = {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+        exploreToolEnabled,
+      } as const;
+      for (const text of [
+        t3OrchestrationSystemPrompt(true, false, false, exploreToolEnabled),
+        t3OrchestrationPrompt(prompt),
+        t3AcpPromptWithInstructions({ prompt: "Find code", state }),
+      ]) {
+        assert.equal(
+          text?.includes(T3_CODE_EXPLORE_TOOL_INSTRUCTIONS),
+          exploreToolEnabled === true,
+        );
+        assert.include(text, t3CodeOrchestrationSections()[0]!);
+        assert.notInclude(text, "select:mcp__t3-code__explore");
+      }
+      const claude = t3OrchestrationInstructions(exploreToolEnabled);
+      assert.equal(
+        claude.includes(T3_CODE_EXPLORE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH),
+        exploreToolEnabled === true,
+      );
+      assert.equal(t3OrchestrationPrompt({ ...prompt, hasT3Mcp: false }), prompt.prompt);
+      assert.notInclude(
+        t3AcpPromptWithInstructions({ prompt: "Find code", state: { ...state, hasT3Mcp: false } }),
+        "### Code exploration",
+      );
+    },
+  );
+});
 
 describe("T3 device instructions", () => {
   it.each([

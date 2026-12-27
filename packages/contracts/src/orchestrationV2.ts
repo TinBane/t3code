@@ -666,6 +666,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  exploreTool: Schema.optional(Schema.NullOr(Schema.Literals(["on", "off"]))),
+  exploreGrantedRoots: Schema.optional(Schema.Array(Schema.String)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Absent on threads written before tags existed; read as empty. */
@@ -1671,6 +1673,7 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
       supportsFeedback: Schema.optional(Schema.Boolean),
     }),
     Schema.Struct({ type: Schema.Literal("message") }),
+    Schema.Struct({ type: Schema.Literal("server") }),
     Schema.Struct({ type: Schema.Literal("not_resumable"), reason: Schema.String }),
   ]),
   createdAt: Schema.DateTimeUtc,
@@ -2406,6 +2409,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       type: Schema.Literal("approval_request"),
       requestId: RuntimeRequestId,
       requestKind: ProviderRequestKind,
+      serverExploreRoots: Schema.optional(Schema.Array(Schema.String)),
       prompt: Schema.optional(Schema.String),
       reason: Schema.optional(Schema.String),
       fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
@@ -2625,6 +2629,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
       "thread.snoozed",
       "thread.unsnoozed",
       "thread.pinned",
+      "thread.explore.updated",
       "thread.auto-settle-set",
       "thread.unpinned",
       "thread.pin-reordered",
@@ -2909,6 +2914,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  exploreTool: Schema.optional(Schema.NullOr(Schema.Literals(["on", "off"]))),
+  exploreGrantedRoots: Schema.optional(Schema.Array(Schema.String)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Absent on threads written before tags existed; read as empty. */
@@ -3019,6 +3026,8 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   group: OrchestrationV2ThreadShell.fields.group,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
   lastResultAt: OrchestrationV2ThreadShell.fields.lastResultAt,
+  exploreTool: OrchestrationV2ThreadShell.fields.exploreTool,
+  exploreGrantedRoots: OrchestrationV2ThreadShell.fields.exploreGrantedRoots,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
   titleRegeneration: OrchestrationV2ThreadShell.fields.titleRegeneration,
@@ -3537,6 +3546,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
       "thread.snoozed",
       "thread.unsnoozed",
       "thread.pinned",
+      "thread.explore.updated",
       "thread.auto-settle-set",
       "thread.unpinned",
       "thread.pin-reordered",
@@ -3680,6 +3690,13 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
 export const OrchestrationV2Command = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("thread.explore.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    exploreTool: Schema.optional(Schema.NullOr(Schema.Literals(["on", "off"]))),
+    clearGrantedRoots: Schema.optional(Schema.Boolean),
+  }),
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
     commandId: CommandId,
@@ -4270,6 +4287,28 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     value: Schema.Json,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.explore.grant"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    roots: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("server_approval.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId: NodeId,
+    requestId: RuntimeRequestId,
+    turnItemId: TurnItemId,
+    roots: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("server_approval.cancel"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
   }),
   // Guest share commands the server issues after checking T3 Connect and the guest token.
   Schema.Struct({

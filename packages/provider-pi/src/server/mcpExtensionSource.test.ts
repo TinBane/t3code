@@ -85,6 +85,23 @@ async function loadHooks(
 }
 
 describe("Pi orchestration prompt section", () => {
+  it.each([undefined, false, true])(
+    "gates the explore hint with exploreToolEnabled=%s",
+    async (exploreToolEnabled) => {
+      const bridge = await loadMcpBridge({ exploreToolEnabled });
+      const hook = bridge.handlers.get("before_agent_start")!;
+      const sections: Record<string, string> = {};
+      await hook(
+        { systemPrompt: "base", systemPromptOptions: { sections } },
+        { ui: { notify: assert.fail } },
+      );
+      const result = await hook({ systemPrompt: "base" }, { ui: { notify: assert.fail } });
+      for (const text of [sections.t3_code_orchestration, result!.systemPrompt]) {
+        assert.equal(text?.includes("### Code exploration"), exploreToolEnabled === true);
+        assert.include(text, "orchestrator_capabilities");
+      }
+    },
+  );
   it.each([
     {
       name: "on Pi builds without prompt sections",

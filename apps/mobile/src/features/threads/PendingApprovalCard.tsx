@@ -48,7 +48,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
     },
   ];
   const warning = options.find((option) => option.warning)?.warning;
-  const canRespond = props.approval.responseCapability === "live";
+  const canRespond = props.approval.responseCapability !== "not_resumable";
   const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
   const [explanationOpen, setExplanationOpen] = useState(false);
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.

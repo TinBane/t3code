@@ -14,6 +14,12 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "pin"
   | "unpin"
+  | "explore"
+  | "explore:on"
+  | "explore:off"
+  | "explore:default"
+  | "explore:clear"
+  | `explore:root:${string}`
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -120,6 +126,11 @@ export interface ThreadActionMenuState {
   readonly isPinned: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
+  readonly explore?: {
+    readonly enabled: boolean;
+    readonly override: "on" | "off" | null;
+    readonly grantedRoots: readonly string[];
+  };
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly isRegeneratingTitle: boolean;
@@ -576,6 +587,46 @@ export function buildThreadActionMenuItems(
           state.isPinned
             ? { id: "unpin" as const, label: resolve(msg("Unpin thread")), icon: "pin-off" }
             : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
+        ]
+      : []),
+    ...(state.explore
+      ? [
+          {
+            id: "explore" as const,
+            label: resolve(msg("Explore tool")),
+            checked: state.explore.enabled,
+            children: [
+              {
+                id: "explore:on" as const,
+                label: resolve(msg({ context: "turn the explore tool on for this thread" })`On`),
+                checked: state.explore.override === "on",
+              },
+              {
+                id: "explore:off" as const,
+                label: resolve(msg({ context: "turn the explore tool off for this thread" })`Off`),
+                checked: state.explore.override === "off",
+              },
+              {
+                id: "explore:default" as const,
+                label: resolve(msg("Follow settings")),
+                checked: state.explore.override === null,
+              },
+              ...state.explore.grantedRoots.map((root) => ({
+                id: `explore:root:${root}` as const,
+                label: root,
+                disabled: true,
+              })),
+              ...(state.explore.grantedRoots.length > 0
+                ? [
+                    {
+                      id: "explore:clear" as const,
+                      label: resolve(msg("Clear folder access")),
+                      separatorBefore: true,
+                    },
+                  ]
+                : []),
+            ],
+          },
         ]
       : []),
     ...(state.supports.settlement
